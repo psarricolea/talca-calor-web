@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Talca · pronóstico de calor por manzana</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+  :root { --tx:#1f2328; --mu:#5b636b; --bd:#d8dde3; --bg:#f6f7f9; --ac:#b3261e; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:var(--tx); background:#fff; }
+  header { padding:14px 20px 10px; border-bottom:1px solid var(--bd); }
+  h1 { font-size:20px; font-weight:600; margin:0 0 4px; }
+  .sub { color:var(--mu); font-size:13px; }
+  main { display:grid; grid-template-columns: minmax(0,1fr) 380px; gap:0; height:calc(100vh - 66px); }
+  #mapa { height:100%; }
+  aside { overflow:auto; padding:14px 16px; border-left:1px solid var(--bd); background:var(--bg); font-size:14px; }
+  .ctl { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
+  .ctl button, .ctl select { font:inherit; padding:6px 10px; border:1px solid var(--bd); background:#fff; border-radius:6px; cursor:pointer; }
+  .ctl button.on { background:var(--tx); color:#fff; border-color:var(--tx); }
+  h2 { font-size:14px; margin:16px 0 6px; font-weight:600; }
+  table { border-collapse:collapse; width:100%; font-size:13px; background:#fff; }
+  th, td { padding:4px 6px; border-bottom:1px solid var(--bd); text-align:right; }
+  th:first-child, td:first-child { text-align:left; }
+  td.alerta { color:var(--ac); font-weight:600; }
+  .leyenda { background:#fff; padding:8px 10px; border-radius:6px; font-size:12px; line-height:1.4; box-shadow:0 1px 4px rgba(0,0,0,.2); }
+  .barra { width:160px; height:10px; border-radius:2px; margin:4px 0 2px; }
+  .ticks { width:160px; display:flex; justify-content:space-between; font-size:11px; color:#444; }
+  .nota { color:var(--mu); font-size:12px; line-height:1.45; }
+  img { width:100%; border:1px solid var(--bd); border-radius:6px; background:#fff; }
+  @media (max-width: 900px) { main { grid-template-columns:1fr; height:auto; } #mapa { height:60vh; } aside { border-left:0; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Talca · pronóstico de temperatura del aire por manzana</h1>
+  <div class="sub" id="emision">Cargando…</div>
+</header>
+<main>
+  <div id="mapa"></div>
+  <aside>
+    <div class="ctl" id="var">
+      <button data-v="tmax" class="on">Tmáx</button>
+      <button data-v="tmin">Tmín</button>
+    </div>
+    <div class="ctl"><select id="dia"></select></div>
+    <div class="ctl" id="esc" title="Escala de colores">
+      <button data-e="dia" class="on">Escala del día</button>
+      <button data-e="comun">Escala común (todos los días)</button>
+    </div>
+    <h2>Panguilemo (ECMWF corregido)</h2>
+    <table id="tpang"></table>
+    <h2>Exposición: manzanas y personas sobre el umbral</h2>
+    <table id="texpo"></table>
+    <h2>Temperatura horaria en Panguilemo</h2>
+    <img src="img/panguilemo_horario.png" alt="Temperatura horaria pronosticada en Panguilemo, cruda y corregida">
+    <p class="nota" id="nota"></p>
+  </aside>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+const COLS = ['#ffffcc','#ffeda0','#fed976','#feb24c','#fd8d3c','#fc4e2a','#e31a1c','#bd0026','#800026'];
+let GEO, PR, capa, VAR = 'tmax', DIA, ESC = 'dia';
+const RGB = COLS.map(h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)));
+const mapa = L.map('mapa', { preferCanvas: true });
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+  { attribution: 'Mapa base &copy; Esri, HERE, Garmin, &copy; OpenStreetMap', maxNativeZoom: 16, maxZoom: 19 }).addTo(mapa);
+const leyenda = L.control({ position: 'bottomleft' });
+leyenda.onAdd = () => { const d = L.DomUtil.create('div', 'leyenda'); d.id = 'leyenda'; return d; };
+leyenda.addTo(mapa);
+
+const fmt = (x, n=1) => x == null ? '–' : x.toLocaleString('es-CL', { minimumFractionDigits:n, maximumFractionDigits:n });
+const entero = x => x == null ? '–' : x.toLocaleString('es-CL');
+const clave = d => d.replaceAll('-', '');
+
+// Escala por distribución: el color sigue el percentil de cada manzana,
+// así cada tono reúne aprox. la misma cantidad de manzanas y se ve todo el gradiente.
+function escala(vals) {
+  const v = vals.filter(x => x != null).sort((a, b) => a - b), n = v.length;
+  const q = p => v[Math.min(n - 1, Math.max(0, Math.round(p * (n - 1))))];
+  const rank = x => {
+    let lo = 0, hi = n;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (v[m] < x) lo = m + 1; else hi = m; }
+    let h = lo; while (h < n && v[h] === x) h++;
+    return n > 1 ? Math.min(1, Math.max(0, ((lo + h - 1) / 2) / (n - 1))) : 0.5;
+  };
+  return { q, rank };
+}
+function color(x, E) {
+  if (x == null) return '#cccccc';
+  const t = E.rank(x) * (RGB.length - 1), i = Math.min(RGB.length - 2, Math.floor(t)), f = t - i;
+  return 'rgb(' + RGB[i].map((a, j) => Math.round(a + f * (RGB[i + 1][j] - a))).join(',') + ')';
+}
+function dibujar() {
+  const k = `${VAR}_${clave(DIA)}`, vals = PR.valores[k];
+  const delDia = Object.values(vals);
+  const todos = PR.dias.flatMap(d => Object.values(PR.valores[`${VAR}_${clave(d)}`]));
+  const E = escala(ESC === 'dia' ? delDia : todos);
+  const um = VAR === 'tmax' ? PR.umbral_tmax : PR.umbral_tmin;
+  if (capa) mapa.removeLayer(capa);
+  capa = L.geoJSON(GEO, {
+    style: f => {
+      const x = vals[f.properties.id];
+      return { fillColor: color(x, E), fillOpacity: .85, color: x != null && x >= um ? '#1f4fd6' : '#ffffff',
+               weight: x != null && x >= um ? 1.4 : .3 };
+    },
+    onEachFeature: (f, l) => {
+      const p = f.properties, x = vals[p.id];
+      l.bindPopup(`<b>Manzana ${p.MANZENT ?? p.id}</b><br>${VAR === 'tmax' ? 'Tmáx' : 'Tmín'} ${DIA}: <b>${fmt(x)} °C</b>` +
+        `<br>Población: ${entero(p.poblacion)} · 0–5 años: ${entero(p.pob_0_5)} · 60+: ${entero(p.pob_60_mas)}`);
+    }
+  }).addTo(mapa);
+  const grad = `linear-gradient(to right, ${COLS.join(',')})`;
+  document.getElementById('leyenda').innerHTML =
+    `<b>${VAR === 'tmax' ? 'Tmáx' : 'Tmín'} ${DIA}</b><div class="barra" style="background:${grad}"></div>` +
+    `<div class="ticks">${[0, .25, .5, .75, 1].map(p => `<span>${fmt(E.q(p))}</span>`).join('')}</div>` +
+    `°C · percentiles ${ESC === 'dia' ? 'del día' : 'de todos los días'}<br><span style="color:#1f4fd6">borde azul</span>: ≥ ${fmt(um)} °C (umbral)`;
+}
+function tablas() {
+  document.getElementById('tpang').innerHTML = '<tr><th>Día</th><th>Tmáx</th><th>Tmín</th><th>Viento máx</th><th>Nubes</th></tr>' +
+    PR.panguilemo.map(r => `<tr><td>${r.dia}</td><td class="${r.Tmax >= PR.umbral_tmax ? 'alerta' : ''}">${fmt(r.Tmax)}</td>` +
+      `<td class="${r.Tmin >= PR.umbral_tmin ? 'alerta' : ''}">${fmt(r.Tmin)}</td><td>${fmt(r.viento_max,0)} km/h</td><td>${fmt(r.nubes_media,0)} %</td></tr>`).join('');
+  document.getElementById('texpo').innerHTML = '<tr><th>Día</th><th></th><th>Manzanas</th><th>Personas</th><th>0–5</th><th>60+</th></tr>' +
+    PR.exposicion.map(r => `<tr><td>${r.dia}</td><td>${r.variable}</td><td class="${r.manzanas ? 'alerta' : ''}">${entero(r.manzanas)} (${fmt(r.manzanas_pct)} %)</td>` +
+      `<td>${entero(r.poblacion)}</td><td>${entero(r.pob_0_5)}</td><td>${entero(r.pob_60_mas)}</td></tr>`).join('');
+}
+Promise.all([fetch('data/manzanas.geojson').then(r => r.json()), fetch('data/pronostico.json').then(r => r.json())])
+  .then(([g, p]) => {
+    GEO = g; PR = p; DIA = p.dias[0];
+    const em = new Date(p.emision);
+    document.getElementById('emision').textContent =
+      `Emitido ${em.toLocaleString('es-CL', { dateStyle:'full', timeStyle:'short' })} · ${p.modelo} corregido con la estación Panguilemo · ` +
+      `umbrales Tmáx ${fmt(p.umbral_tmax)} °C, Tmín ${fmt(p.umbral_tmin)} °C`;
+    document.getElementById('dia').innerHTML = p.dias.map(d => `<option value="${d}">${d}</option>`).join('');
+    document.getElementById('nota').textContent =
+      `Valor de cada manzana = Panguilemo pronosticado + β × anomalía urbana típica de superficie (β tarde ${p.beta.tarde}, noche ${p.beta.noche}). ` +
+      `β nocturno y umbrales son provisionales. Piezas calibradas el ${String(p.piezas_creadas).slice(0,10)} con el verano 2025–26.`;
+    tablas(); dibujar(); mapa.fitBounds(capa.getBounds());
+  })
+  .catch(e => { document.getElementById('emision').textContent = 'No se pudieron cargar los datos: ' + e; });
+document.getElementById('dia').onchange = e => { DIA = e.target.value; dibujar(); };
+document.querySelectorAll('#var button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#var button').forEach(x => x.classList.toggle('on', x === b));
+  VAR = b.dataset.v; dibujar();
+});
+document.querySelectorAll('#esc button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('#esc button').forEach(x => x.classList.toggle('on', x === b));
+  ESC = b.dataset.e; dibujar();
+});
+</script>
+</body>
+</html>
