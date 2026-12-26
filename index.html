@@ -1,0 +1,713 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Talca · pronóstico de calor por manzana</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2/plotly.min.js" charset="utf-8"></script>
+<style>
+  :root {
+    --fondo:#11161c; --panel:rgba(22,28,36,.92); --panel-solido:#161c24; --linea:rgba(255,255,255,.10);
+    --texto:#e8edf2; --suave:#93a1b0; --acento:#4fb3ff; --activo:#ffb020;
+    --tmax:#ff7b6b; --tmin:#6cb8ff; --vto:#5fd3a8; --hr:#4fd1c5; --umbral:#4f7dff;
+    --r2:#f39c12; --r3:#e74c3c;
+  }
+  * { box-sizing:border-box; }
+  html, body { height:100%; margin:0; }
+  body { font:14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:var(--texto); background:var(--fondo);
+         display:flex; flex-direction:column; overflow:hidden; }
+  svg.ic { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; flex:none; }
+  button { font:inherit; color:inherit; }
+
+  header { flex:none; display:flex; align-items:center; gap:.8rem; padding:.3rem .8rem; background:#0b1a2b; border-bottom:1px solid var(--linea); }
+  header .tit { min-width:0; flex:1; }
+  header h1 { margin:0; font-size:1rem; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  header .meta { font-size:.75rem; color:var(--suave); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .buscar { position:relative; display:flex; align-items:center; background:rgba(255,255,255,.08); border-radius:18px; padding:0 .6rem; height:34px; }
+  .buscar input { background:transparent; border:0; outline:0; color:var(--texto); width:12rem; padding:0 .4rem; font:inherit; }
+  .buscar input::placeholder { color:var(--suave); }
+  .sugerencias { position:absolute; top:38px; left:0; right:0; background:var(--panel-solido); border:1px solid var(--linea); border-radius:8px;
+                 z-index:3000; max-height:300px; overflow:auto; display:none; }
+  .sugerencias div { padding:.35rem .7rem; cursor:pointer; } .sugerencias div:hover, .sugerencias div.sel { background:rgba(255,255,255,.08); }
+  .btn-redondo { position:relative; display:grid; place-items:center; width:34px; height:34px; border-radius:50%; border:0; cursor:pointer;
+                 background:rgba(255,255,255,.08); flex:none; }
+  .btn-redondo:hover { background:rgba(255,255,255,.16); }
+  .insignia { position:absolute; top:-3px; right:-3px; background:var(--r3); color:#fff; font-size:10px; font-weight:700; border-radius:9px;
+              min-width:17px; height:17px; padding:0 4px; display:grid; place-items:center; }
+  #btnAlertas.hay { color:#ff8a65; }
+
+  main { flex:1; display:flex; flex-direction:column; min-height:0; }
+  .zona-mapa { position:relative; flex:1; min-height:200px; }
+  #mapa { position:absolute; inset:0; background:#0e1318; }
+  #menuCapas { position:absolute; top:10px; right:10px; z-index:800; display:flex; flex-direction:column; gap:2px;
+               background:var(--panel); border-radius:10px; padding:5px; box-shadow:0 2px 12px rgba(0,0,0,.45);
+               max-height:calc(100% - 20px); overflow-y:auto; scrollbar-width:thin; }
+  #menuCapas .grupo { height:1px; background:var(--linea); margin:3px 4px; }
+  #menuCapas .rot { font-size:.65rem; color:var(--suave); text-transform:uppercase; letter-spacing:.05em; padding:.25rem .6rem 0; }
+  #menuCapas button { display:flex; align-items:center; gap:.55rem; border:0; background:transparent; cursor:pointer; padding:.3rem .6rem;
+                      border-radius:7px; text-align:left; font-size:.82rem; white-space:nowrap; }
+  #menuCapas button:hover { background:rgba(255,255,255,.08); }
+  #menuCapas button.activo { background:rgba(255,176,32,.16); color:var(--activo); }
+  #leyenda { position:absolute; left:10px; bottom:24px; z-index:800; background:var(--panel); border-radius:8px; padding:.4rem .55rem;
+             font-size:11px; box-shadow:0 2px 12px rgba(0,0,0,.45); width:250px; cursor:pointer; }
+  #leyenda.plegada > :not(b):not(.t0) { display:none; } #leyenda.plegada { width:auto; }
+  #leyenda .barra { display:flex; margin-top:.25rem; border-radius:3px; overflow:hidden; height:9px; }
+  #leyenda .marcas { display:flex; justify-content:space-between; color:var(--suave); margin-top:1px; }
+  #leyenda .cat { display:flex; flex-wrap:wrap; gap:.2rem .7rem; margin-top:.3rem; }
+  #leyenda .cat i { display:inline-block; width:11px; height:11px; border-radius:2px; vertical-align:-1px; margin-right:3px; }
+  #leyenda .esc { display:flex; gap:3px; margin-top:.35rem; }
+  #leyenda .esc button { flex:1; border:1px solid var(--linea); background:transparent; border-radius:5px; padding:.1rem .3rem; cursor:pointer; font-size:10.5px; color:var(--suave); }
+  #leyenda .esc button.on { background:rgba(255,176,32,.16); color:var(--activo); border-color:transparent; }
+  .leaflet-tooltip.valor { background:var(--panel-solido); color:var(--texto); border:1px solid var(--linea); font-size:12px; line-height:1.45; box-shadow:0 2px 10px rgba(0,0,0,.5); }
+  .leaflet-tooltip.valor::before { display:none; }
+  .leaflet-control-zoom a, .leaflet-control-layers, .leaflet-bar a { background:var(--panel-solido) !important; color:var(--texto) !important; border-color:var(--linea) !important; }
+  .leaflet-control-layers-expanded { color:var(--texto); }
+  .leaflet-control-attribution { background:rgba(0,0,0,.45) !important; color:#aaa !important; } .leaflet-control-attribution a { color:#ccc !important; }
+  .leaflet-control-scale-line { background:rgba(0,0,0,.4); color:#ddd; border-color:#ddd; }
+  .leaflet-bar a.ubic { display:grid; place-items:center; } .leaflet-bar a.ubic svg { width:16px; height:16px; }
+
+  #linea { flex:none; display:flex; align-items:center; gap:.5rem; padding:.3rem .7rem; background:var(--panel-solido); border-top:1px solid var(--linea); }
+  #play { width:32px; height:32px; border-radius:50%; border:0; cursor:pointer; background:var(--activo); color:#111; display:grid; place-items:center; flex:none; }
+  #play svg { fill:currentColor; stroke:none; }
+  #dias { display:flex; gap:4px; overflow-x:auto; flex:1; scrollbar-width:thin; }
+  #dias button { flex:1; min-width:70px; border:0; cursor:pointer; background:rgba(255,255,255,.06); border-radius:7px; padding:.25rem .35rem; line-height:1.15; position:relative; }
+  #dias button b { display:block; font-size:.8rem; } #dias button small { color:var(--suave); font-size:.7rem; }
+  #dias button:hover { background:rgba(255,255,255,.12); }
+  #dias button.activo { background:var(--activo); color:#111; } #dias button.activo small { color:#3a2a00; }
+  #dias button .punto { position:absolute; top:4px; right:5px; width:7px; height:7px; border-radius:50%; background:var(--r3); }
+  .linea-extra { display:flex; align-items:center; gap:.4rem; color:var(--suave); font-size:.75rem; flex:none; }
+  .linea-extra input { width:80px; accent-color:var(--activo); }
+  .linea-extra a, .linea-extra button { color:var(--suave); display:grid; place-items:center; background:none; border:0; cursor:pointer; padding:0; }
+
+  #panel { flex:none; height:30vh; background:var(--panel-solido); border-top:1px solid var(--linea); display:flex; flex-direction:column; transition:height .25s ease; }
+  #panel.min { height:44px; }
+  .panel-cab { flex:none; display:flex; align-items:center; gap:.7rem; padding:.3rem .8rem; border-bottom:1px solid var(--linea); cursor:pointer; }
+  .panel-cab h2 { margin:0; font-size:1.05rem; white-space:nowrap; }
+  .panel-cab .sub { color:var(--suave); font-size:.75rem; flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .chip { font-size:.75rem; padding:.15rem .5rem; border-radius:10px; font-weight:600; white-space:nowrap; }
+  .chip.roja { background:var(--r3); color:#fff; } .chip.naranja { background:var(--r2); color:#111; } .chip.gris { background:rgba(255,255,255,.1); color:var(--suave); }
+  .chip.btn { cursor:pointer; border:0; }
+  #btnMin svg { transition:transform .25s; } #panel.min #btnMin svg { transform:rotate(180deg); }
+  .panel-cuerpo { flex:1; overflow:auto; padding:.6rem .8rem 1.2rem; }
+  #tarjetas { display:flex; gap:6px; overflow-x:auto; padding-bottom:.3rem; scrollbar-width:thin; }
+  .tarjeta { flex:1; min-width:96px; background:rgba(255,255,255,.05); border:1px solid transparent; border-radius:9px; padding:.4rem .3rem .45rem;
+             text-align:center; cursor:pointer; position:relative; }
+  .tarjeta:hover { background:rgba(255,255,255,.09); }
+  .tarjeta.actual { border-color:var(--activo); }
+  .tarjeta .d { font-size:.75rem; color:var(--suave); }
+  .tarjeta svg.icd { width:32px; height:32px; margin:.15rem auto .05rem; display:block; fill:none; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
+  .tarjeta .t { font-size:.92rem; } .tarjeta .t .mx { color:var(--tmax); font-weight:700; } .tarjeta .t .mn { color:var(--tmin); }
+  .tarjeta .l { font-size:.72rem; color:var(--suave); min-height:1.1em; }
+  .tarjeta .marca { position:absolute; top:4px; right:5px; font-size:10px; font-weight:700; color:#ff8a65; }
+  .tmax { color:var(--tmax); } .tmin { color:var(--tmin); } .vto { color:var(--vto); } .hr { color:var(--hr); }
+  .bloque { margin-top:.9rem; }
+  .bloque h3 { margin:0 0 .3rem; font-size:.8rem; color:var(--suave); font-weight:600; text-transform:uppercase; letter-spacing:.04em; display:flex; align-items:center; gap:.4rem; }
+  .bloque h3 a { margin-left:auto; text-transform:none; letter-spacing:0; font-weight:400; color:var(--acento); font-size:.75rem; cursor:pointer; }
+  .graficos { display:grid; grid-template-columns: minmax(0,3fr) minmax(0,2fr); gap:.8rem; }
+  .gr { width:100%; height:300px; }
+  details.tabla summary { cursor:pointer; color:var(--suave); font-size:.8rem; font-weight:600; text-transform:uppercase; letter-spacing:.04em; }
+  .tabla-wrap { overflow-x:auto; margin-top:.3rem; }
+  table { border-collapse:collapse; width:100%; font-size:.8rem; }
+  th, td { border-bottom:1px solid var(--linea); padding:.28rem .35rem; text-align:right; white-space:nowrap; }
+  th { color:var(--suave); font-weight:500; } td:first-child, th:first-child { text-align:left; }
+  td.alerta { color:#ff8a65; font-weight:700; }
+  .aviso { border-radius:8px; padding:.45rem .65rem; margin:.1rem 0 .6rem; font-size:.82rem; display:flex; gap:.5rem; align-items:flex-start; }
+  .aviso.roja { background:rgba(231,76,60,.16); border:1px solid rgba(231,76,60,.45); }
+  .aviso.gris { background:rgba(255,255,255,.05); border:1px solid var(--linea); color:var(--suave); }
+  .aviso svg { width:18px; height:18px; margin-top:1px; }
+
+  .modal { position:fixed; inset:0; background:rgba(0,0,0,.55); z-index:2000; display:none; align-items:flex-start; justify-content:center; padding:5vh 1rem; }
+  .modal.abierto { display:flex; }
+  .modal .caja { background:var(--panel-solido); border:1px solid var(--linea); border-radius:12px; max-width:660px; width:100%; max-height:88vh;
+                 overflow:auto; padding:1rem 1.2rem 1.2rem; box-shadow:0 8px 40px rgba(0,0,0,.6); font-size:.85rem; line-height:1.55; }
+  .modal h2 { margin:0 0 .6rem; font-size:1.05rem; display:flex; align-items:center; gap:.5rem; }
+  .modal h2 button { margin-left:auto; }
+  .modal h3 { font-size:.9rem; margin:1rem 0 .3rem; }
+  .modal p { margin:.35rem 0; color:#c7d0d9; }
+  .modal a { color:var(--acento); }
+  .modal .copiar { font-size:.75rem; padding:.2rem .6rem; border:1px solid var(--linea); background:transparent; border-radius:5px; cursor:pointer; }
+
+  @media (max-width:1300px) {
+    #menuCapas .rot { display:none; } #menuCapas button span { display:none; } #menuCapas button { padding:.42rem; }
+    #menuCapas:hover button span { display:inline; } #menuCapas:hover .rot { display:block; }
+  }
+  @media (max-width:800px) {
+    .buscar input { width:6.5rem; }
+    #panel { height:34vh; } #leyenda { width:215px; }
+    .linea-extra label { display:none; } .panel-cab .sub { display:none; }
+    .graficos { grid-template-columns:1fr; }
+  }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-temp" viewBox="0 0 24 24"><path d="M14 14.76V4a2 2 0 0 0-4 0v10.76a4 4 0 1 0 4 0z"/><path d="M12 15V9"/></symbol>
+    <symbol id="i-tmin" viewBox="0 0 24 24"><path d="M10 14.76V4a2 2 0 0 0-4 0v10.76a4 4 0 1 0 4 0z"/><path d="M15 6h6"/></symbol>
+    <symbol id="i-sol" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M6.3 17.7l-1.4 1.4M19.1 4.9l-1.4 1.4"/></symbol>
+    <symbol id="i-solnube" viewBox="0 0 24 24"><path d="M12 2v2M4.9 4.9l1.4 1.4M20 12h2M19.1 4.9l-1.4 1.4M15.9 13A4 4 0 0 0 8.4 9.5"/><path d="M13 22H7a5 5 0 1 1 4.9-6H13a3 3 0 0 1 0 6Z"/></symbol>
+    <symbol id="i-nube" viewBox="0 0 24 24"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/></symbol>
+    <symbol id="i-luna" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
+    <symbol id="i-ciudad" viewBox="0 0 24 24"><path d="M3 21h18M5 21V8l5-3v16M10 21V10l9 3v8M14 14h2M14 17h2M7 11h1M7 14h1M7 17h1"/></symbol>
+    <symbol id="i-umbral" viewBox="0 0 24 24"><path d="M3 12h18" stroke-dasharray="3 3"/><path d="M12 3v6M9 6l3 3 3-3M12 21v-6M9 18l3-3 3 3"/></symbol>
+    <symbol id="i-personas" viewBox="0 0 24 24"><circle cx="9" cy="7" r="4"/><path d="M3 21v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2M16 3.13a4 4 0 0 1 0 7.75M21 21v-2a4 4 0 0 0-3-3.85"/></symbol>
+    <symbol id="i-mayor" viewBox="0 0 24 24"><circle cx="11" cy="4.5" r="2.2"/><path d="M11 7v7l-2 7M11 14l2 7M8 9.5l3-1 3 2.5M17 12v9"/></symbol>
+    <symbol id="i-nino" viewBox="0 0 24 24"><circle cx="12" cy="7" r="3"/><path d="M12 10v6M8.5 13h7M10 21l2-5 2 5"/></symbol>
+    <symbol id="i-calor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 1v3M12 20v3M3.5 3.5l2.1 2.1M18.4 18.4l2.1 2.1M1 12h3M20 12h3M3.5 20.5l2.1-2.1M18.4 5.6l2.1-2.1"/></symbol>
+    <symbol id="i-ninguna" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></symbol>
+    <symbol id="i-buscar" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></symbol>
+    <symbol id="i-cerrar" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    <symbol id="i-bajar" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+    <symbol id="i-opac" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"/></symbol>
+    <symbol id="i-descargar" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></symbol>
+    <symbol id="i-ubic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="7"/></symbol>
+    <symbol id="i-alerta" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h.01"/></symbol>
+  </defs>
+</svg>
+
+<header>
+  <div class="tit">
+    <h1>Talca · pronóstico de calor urbano por manzana</h1>
+    <div class="meta" id="meta">Cargando…</div>
+  </div>
+  <div class="buscar">
+    <svg class="ic" style="color:var(--suave)"><use href="#i-buscar"/></svg>
+    <input id="buscar" type="search" placeholder="Distrito o n° de manzana…" autocomplete="off" aria-label="Buscar distrito o manzana">
+    <div class="sugerencias" id="sugerencias"></div>
+  </div>
+  <button class="btn-redondo" id="btnAlertas" title="Días con manzanas sobre el umbral"><svg class="ic"><use href="#i-alerta"/></svg></button>
+  <button class="btn-redondo" id="btnInfo" title="Método, notas y cómo citar"><svg class="ic"><use href="#i-info"/></svg></button>
+</header>
+
+<main>
+  <div class="zona-mapa">
+    <div id="mapa"></div>
+    <nav id="menuCapas" aria-label="Capas del mapa"></nav>
+    <div id="leyenda"></div>
+  </div>
+
+  <div id="linea">
+    <button id="play" title="Animar los días (barra espaciadora)" aria-label="Animar"><svg class="ic" id="icPlay"><polygon points="7,4 20,12 7,20"/></svg></button>
+    <div id="dias"></div>
+    <div class="linea-extra">
+      <svg class="ic" style="width:16px;height:16px"><use href="#i-opac"/></svg>
+      <label for="opac">Opacidad</label>
+      <input type="range" id="opac" min="0.1" max="1" step="0.05" value="0.85" aria-label="Opacidad de la capa">
+      <button id="csv" title="Descargar la capa del día por manzana (CSV)"><svg class="ic" style="width:18px;height:18px"><use href="#i-descargar"/></svg></button>
+    </div>
+  </div>
+
+  <section id="panel">
+    <div class="panel-cab" id="panelCab" title="Mostrar u ocultar el detalle">
+      <h2 id="nombre">Talca</h2>
+      <span class="sub" id="punto"></span>
+      <span id="chip"></span>
+      <button class="btn-redondo" id="btnMin" aria-label="Minimizar panel" style="width:30px;height:30px"><svg class="ic"><use href="#i-bajar"/></svg></button>
+    </div>
+    <div class="panel-cuerpo">
+      <div id="aviso"></div>
+      <div id="tarjetas"></div>
+      <div class="graficos bloque">
+        <div><h3 id="tit1">Temperatura horaria · Panguilemo</h3><div class="gr" id="g1"></div></div>
+        <div><h3 id="tit2">Personas en manzanas sobre el umbral</h3><div class="gr" id="g2"></div></div>
+      </div>
+      <details class="tabla bloque">
+        <summary>Tablas diarias</summary>
+        <div class="tabla-wrap"><table id="tpang"></table></div>
+        <div class="tabla-wrap" style="margin-top:.6rem"><table id="texpo"></table></div>
+      </details>
+    </div>
+  </section>
+</main>
+
+<div class="modal" id="modalAlertas"><div class="caja">
+  <h2><svg class="ic" style="color:#ff8a65"><use href="#i-alerta"/></svg> Manzanas sobre el umbral
+    <button class="btn-redondo" data-cerrar aria-label="Cerrar"><svg class="ic"><use href="#i-cerrar"/></svg></button></h2>
+  <p id="txtUmbral"></p>
+  <div id="listaAlertas"></div>
+</div></div>
+
+<div class="modal" id="modalInfo"><div class="caja">
+  <h2>Acerca del visor <button class="btn-redondo" data-cerrar aria-label="Cerrar"><svg class="ic"><use href="#i-cerrar"/></svg></button></h2>
+  <p>Desarrollado por <b>Pablo Sarricolea</b> · Departamento de Geografía, Universidad de Chile.</p>
+  <p>Pasa el cursor por una manzana para ver sus valores y haz clic para ver su pronóstico de 5 días. Cambia de día con la barra inferior o con las flechas ← →, y anima los días con la barra espaciadora.</p>
+  <h3>Método</h3>
+  <p id="txtMetodo"></p>
+  <h3>Cómo citar</h3>
+  <p id="textoCita">Sarricolea, P. (2026). <i>Talca: pronóstico de calor urbano por manzana</i> [Aplicación web]. Departamento de Geografía, Universidad de Chile. https://psarricolea.github.io/talca-calor-web/</p>
+  <button class="copiar" id="copiarCita" type="button">Copiar cita</button>
+  <h3>Notas</h3>
+  <p>Es un producto experimental de investigación, no una alerta oficial. Para avisos de calor consulta la Dirección Meteorológica de Chile y SENAPRED.</p>
+  <p>Población por manzana: Censo de Población y Vivienda (INE). Pronóstico de fondo: ECMWF IFS vía Open-Meteo, licencia CC-BY-4.0. Actualización automática diaria con GitHub Actions.</p>
+</div></div>
+
+<script>
+const DSEM = ["dom","lun","mar","mié","jue","vie","sáb"], MESES = ["ene","feb","mar","abr","may","jun","jul","ago","sep","oct","nov","dic"];
+const fecha = f => new Date(f + "T12:00:00");
+const fmtD = f => { const d = fecha(f); return `${DSEM[d.getDay()]} ${d.getDate()}`; };
+const n1 = (x, n = 1) => x == null || !isFinite(x) ? "–" : x.toLocaleString("es-CL", { minimumFractionDigits: n, maximumFractionDigits: n });
+const ent = x => x == null ? "–" : Math.round(x).toLocaleString("es-CL");
+const ic = (id, cls = "ic", estilo = "") => `<svg class="${cls}" style="${estilo}"><use href="#i-${id}"/></svg>`;
+const clave = d => d.replaceAll("-", "");
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+// ---------- paletas
+const YLORRD = ["#ffffcc","#ffeda0","#fed976","#feb24c","#fd8d3c","#fc4e2a","#e31a1c","#bd0026","#800026"];
+const AZULES = ["#f7fbff","#deebf7","#c6dbef","#9ecae1","#6baed6","#4292c6","#2171b5","#08519c","#08306b"];
+const DIVERG = ["#2166ac","#4393c3","#92c5de","#d1e5f0","#f7f7f7","#fddbc7","#f4a582","#d6604d","#b2182b"];
+const MORADOS = ["#fcfbfd","#efedf5","#dadaeb","#bcbddc","#9e9ac8","#807dba","#6a51a3","#54278f","#3f007d"];
+const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+function interp(pal, t) {
+  const P = pal.map(rgb), x = Math.min(1, Math.max(0, t)) * (P.length - 1), i = Math.min(P.length - 2, Math.floor(x)), f = x - i;
+  return "rgb(" + P[i].map((a, j) => Math.round(a + f * (P[i + 1][j] - a))).join(",") + ")";
+}
+// escala por percentiles: cada tono reúne aprox. la misma cantidad de manzanas
+function escalaPct(vals) {
+  const v = vals.filter(x => x != null && isFinite(x)).sort((a, b) => a - b), n = v.length;
+  const q = p => v[Math.min(n - 1, Math.max(0, Math.round(p * (n - 1))))];
+  const t = x => {
+    let lo = 0, hi = n; while (lo < hi) { const m = (lo + hi) >> 1; if (v[m] < x) lo = m + 1; else hi = m; }
+    let h = lo; while (h < n && v[h] === x) h++;
+    return n > 1 ? ((lo + h - 1) / 2) / (n - 1) : .5;
+  };
+  return { t, marcas: [0, .25, .5, .75, 1].map(q) };
+}
+function escalaLin(a, b) { return { t: x => (x - a) / (b - a), marcas: [0, .25, .5, .75, 1].map(p => a + p * (b - a)) }; }
+
+// ---------- capas
+const CAPAS = {
+  tmax:  { nombre: "Temperatura máx.",      icono: "temp",    grupo: "Pronóstico", diaria: true },
+  tmin:  { nombre: "Temperatura mín.",      icono: "tmin",    grupo: "Pronóstico", diaria: true },
+  sobre: { nombre: "Sobre el umbral",       icono: "umbral",  grupo: "Pronóstico", diaria: true },
+  dtmax: { nombre: "Efecto urbano (tarde)", icono: "ciudad",  grupo: "Isla de calor" },
+  dtmin: { nombre: "Efecto urbano (noche)", icono: "luna",    grupo: "Isla de calor" },
+  pob:   { nombre: "Población",             icono: "personas",grupo: "Población" },
+  pob60: { nombre: "Personas 60+",          icono: "mayor",   grupo: "Población" },
+  pob05: { nombre: "Niños 0–5",             icono: "nino",    grupo: "Población" },
+};
+const CAT_SOBRE = [["#3a4552", "bajo ambos"], ["#6cb8ff", "Tmín ≥ umbral"], ["#ff7b6b", "Tmáx ≥ umbral"], ["#b1004b", "ambos"]];
+
+let GEO, PR, capaGeo, capa = "tmax", dia = 0, ESC = "dia", opacidad = .85, sel = null, reproduccion = null;
+let POB = {}, PCT = {}, DIST = {};
+
+const mapa = L.map("mapa", { preferCanvas: true, zoomSnap: .25, zoomControl: false });
+L.control.zoom({ position: "topleft" }).addTo(mapa);
+const base = {
+  "Oscuro": L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+    { maxNativeZoom: 16, maxZoom: 19, attribution: "Esri, HERE, Garmin, &copy; OpenStreetMap" }),
+  "Claro": L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+    { maxNativeZoom: 16, maxZoom: 19, attribution: "Esri, HERE, Garmin, &copy; OpenStreetMap" }),
+  "Satélite": L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    { maxNativeZoom: 18, maxZoom: 19, attribution: "Esri, Maxar, Earthstar Geographics" }),
+  "OpenStreetMap": L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }),
+};
+base["Oscuro"].addTo(mapa);
+L.control.layers(base, null, { position: "topleft" }).addTo(mapa);
+L.control.scale({ imperial: false, position: "bottomright" }).addTo(mapa);
+const Ubic = L.Control.extend({ options: { position: "topleft" }, onAdd() {
+  const d = L.DomUtil.create("div", "leaflet-bar");
+  d.innerHTML = `<a href="#" class="ubic" title="Mi ubicación" role="button">${ic("ubic")}</a>`;
+  L.DomEvent.on(d.firstChild, "click", e => { L.DomEvent.preventDefault(e); miUbicacion(); });
+  return d;
+}});
+mapa.addControl(new Ubic());
+
+// ---------- valores
+const diaKey = (v, i = dia) => `${v}_${clave(PR.dias[i])}`;
+const valDia = (v, id, i = dia) => { const a = PR.valores[diaKey(v, i)]; return a ? a[id] : null; };
+const pang = (i = dia) => PR.panguilemo[i];
+function valor(c, id, i = dia) {
+  const p = GEO.features[id].properties;
+  switch (c) {
+    case "tmax": case "tmin": return valDia(c, id, i);
+    case "dtmax": { const x = valDia("tmax", id, i); return x == null ? null : x - pang(i).Tmax; }
+    case "dtmin": { const x = valDia("tmin", id, i); return x == null ? null : x - pang(i).Tmin; }
+    case "pob": return p.poblacion; case "pob60": return p.pob_60_mas; case "pob05": return p.pob_0_5;
+    case "sobre": { const a = valDia("tmax", id, i), b = valDia("tmin", id, i);
+      return (a != null && a >= PR.umbral_tmax ? 2 : 0) + (b != null && b >= PR.umbral_tmin ? 1 : 0); }
+  }
+}
+function escalaCapa() {
+  const ids = GEO.features.map((_, i) => i);
+  if (capa === "tmax" || capa === "tmin") {
+    const vals = ESC === "dia" ? ids.map(i => valor(capa, i)) : PR.dias.flatMap((_, d) => ids.map(i => valor(capa, i, d)));
+    return { ...escalaPct(vals), pal: YLORRD, u: "°C" };
+  }
+  if (capa === "dtmax" || capa === "dtmin") {
+    const vals = ids.map(i => valor(capa, i)).filter(x => x != null).sort((a, b) => a - b);
+    const m = Math.max(Math.abs(vals[Math.floor(.02 * vals.length)]), Math.abs(vals[Math.floor(.98 * vals.length)]), .5);
+    return { ...escalaLin(-m, m), pal: DIVERG, u: "°C respecto de Panguilemo" };
+  }
+  if (capa.startsWith("pob")) {
+    const vals = ids.map(i => valor(capa, i)).filter(x => x > 0);
+    return { ...escalaPct(vals), pal: capa === "pob" ? AZULES : MORADOS, u: "personas por manzana", entero: true };
+  }
+  return null;
+}
+let E = null;
+function estilo(f) {
+  const id = f.properties.id, x = valor(capa, id), esSel = sel === id;
+  let fill = "#555";
+  if (capa === "sobre") fill = CAT_SOBRE[x][0];
+  else if (capa.startsWith("pob") && !x) fill = "#2a323c";
+  else if (x != null && E) fill = interp(E.pal, E.t(x));
+  return { fillColor: fill, fillOpacity: opacidad, color: esSel ? "#ffb020" : "rgba(0,0,0,.25)",
+           weight: esSel ? 3 : .25, opacity: 1 };
+}
+function leyenda() {
+  const c = CAPAS[capa], el = document.getElementById("leyenda");
+  const tit = `<b>${c.nombre}</b> <span style="color:var(--suave)">${c.diaria || capa.startsWith("dt") ? fmtD(PR.dias[dia]) : "Censo"}</span>`;
+  if (capa === "sobre") {
+    el.innerHTML = `${tit}<div class="cat">${CAT_SOBRE.map(([col, t]) => `<span><i style="background:${col}"></i>${t}</span>`).join("")}</div>
+      <div style="color:var(--suave);margin-top:.25rem">Umbrales: Tmáx ${n1(PR.umbral_tmax)} °C · Tmín ${n1(PR.umbral_tmin)} °C</div>`;
+    return;
+  }
+  const grad = `linear-gradient(to right, ${E.pal.join(",")})`;
+  let extra = "";
+  if (capa === "tmax" || capa === "tmin") {
+    extra = `<div style="color:var(--suave);margin-top:.2rem">percentiles ${ESC === "dia" ? "del día" : "de los 5 días"}</div>
+      <div class="esc"><button data-e="dia" class="${ESC === "dia" ? "on" : ""}">Escala del día</button><button data-e="comun" class="${ESC === "comun" ? "on" : ""}">Escala común</button></div>`;
+  }
+  el.innerHTML = `${tit} <span style="color:var(--suave)">· ${E.u}</span><div class="barra" style="background:${grad}"></div>
+    <div class="marcas">${E.marcas.map(m => `<span>${E.entero ? ent(m) : n1(m)}</span>`).join("")}</div>${extra}`;
+  el.querySelectorAll(".esc button").forEach(b => b.onclick = ev => { ev.stopPropagation(); ESC = b.dataset.e; dibujar(); });
+  L.DomEvent.disableClickPropagation(el);
+}
+function dibujar() {
+  E = escalaCapa();
+  capaGeo.setStyle(estilo);
+  leyenda();
+  document.querySelectorAll("#menuCapas button").forEach(b => b.classList.toggle("activo", b.dataset.capa === capa));
+  document.querySelectorAll("#dias button").forEach(b => b.classList.toggle("activo", +b.dataset.i === dia));
+  document.querySelectorAll(".tarjeta").forEach(b => b.classList.toggle("actual", +b.dataset.i === dia));
+  if (sel != null) capaGeo.eachLayer(l => { if (l.feature.properties.id === sel) l.bringToFront(); });
+  marcarGraficos();
+}
+
+// ---------- menú, días
+function armarMenu() {
+  let html = "", g = null;
+  Object.entries(CAPAS).forEach(([k, c]) => {
+    if (c.grupo !== g) { if (g) html += `<div class="grupo"></div>`; html += `<div class="rot">${c.grupo}</div>`; g = c.grupo; }
+    html += `<button data-capa="${k}" title="${c.nombre}">${ic(c.icono)}<span>${c.nombre}</span></button>`;
+  });
+  const m = document.getElementById("menuCapas");
+  m.innerHTML = html;
+  m.querySelectorAll("button").forEach(b => b.onclick = () => { capa = b.dataset.capa; dibujar(); });
+  L.DomEvent.disableClickPropagation(m); L.DomEvent.disableScrollPropagation(m);
+}
+const expoDia = (d, v) => PR.exposicion.find(r => r.dia === d && r.variable === v) || {};
+function armarDias() {
+  document.getElementById("dias").innerHTML = PR.dias.map((d, i) => {
+    const f = fecha(d), hay = (expoDia(d, "Tmáx").manzanas || 0) + (expoDia(d, "Tmín").manzanas || 0) > 0;
+    return `<button data-i="${i}" title="${hay ? "Hay manzanas sobre el umbral" : ""}">${hay ? '<span class="punto"></span>' : ""}<b>${DSEM[f.getDay()]} ${f.getDate()}</b><small>${MESES[f.getMonth()]} · ${n1(PR.panguilemo[i].Tmax, 0)}° / ${n1(PR.panguilemo[i].Tmin, 0)}°</small></button>`;
+  }).join("");
+  document.querySelectorAll("#dias button").forEach(b => b.onclick = () => irDia(+b.dataset.i));
+}
+function irDia(i) { dia = (i + PR.dias.length) % PR.dias.length; dibujar(); }
+function animar() {
+  const b = document.getElementById("icPlay");
+  if (reproduccion) { clearInterval(reproduccion); reproduccion = null; b.innerHTML = `<polygon points="7,4 20,12 7,20"/>`; return; }
+  b.innerHTML = `<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>`;
+  reproduccion = setInterval(() => irDia(dia + 1), 1300);
+}
+
+// ---------- tooltip y selección
+function tooltipHTML(id) {
+  const p = GEO.features[id].properties, mx = valDia("tmax", id), mn = valDia("tmin", id);
+  const um = (x, u) => x != null && x >= u ? ` <b style="color:#ff8a65">≥ umbral</b>` : "";
+  return `<b>Manzana ${p.MANZENT ? String(Math.round(p.MANZENT)).slice(-4) : id}</b> <span style="color:var(--suave)">· ${p.DISTRITO || ""}</span>
+    <div>${ic("temp", "ic", "width:13px;height:13px;vertical-align:-2px;color:var(--tmax)")} <span class="tmax">${n1(mx)}°</span>${um(mx, PR.umbral_tmax)}
+      · <span class="tmin">${n1(mn)}°</span>${um(mn, PR.umbral_tmin)}</div>
+    <div>${ic("ciudad", "ic", "width:13px;height:13px;vertical-align:-2px;color:var(--suave)")} efecto urbano ${mx == null ? "–" : (mx - pang().Tmax >= 0 ? "+" : "") + n1(mx - pang().Tmax)}° tarde · ${mn == null ? "–" : (mn - pang().Tmin >= 0 ? "+" : "") + n1(mn - pang().Tmin)}° noche</div>
+    <div>${ic("personas", "ic", "width:13px;height:13px;vertical-align:-2px;color:var(--suave)")} ${ent(p.poblacion)} personas · ${ent(p.pob_60_mas)} de 60+ · ${ent(p.pob_0_5)} de 0–5</div>
+    <div style="color:var(--suave);font-size:11px;margin-top:2px">${fmtD(PR.dias[dia])} · clic para ver sus 5 días</div>`;
+}
+function seleccionar(id, centrar = false) {
+  sel = id;
+  if (id != null && centrar) capaGeo.eachLayer(l => { if (l.feature.properties.id === id) mapa.fitBounds(l.getBounds(), { maxZoom: 17 }); });
+  dibujar(); panel();
+  if (document.getElementById("panel").classList.contains("min")) { document.getElementById("panel").classList.remove("min"); setTimeout(() => { mapa.invalidateSize(); ["g1", "g2"].forEach(g => Plotly.Plots.resize(g)); }, 300); }
+}
+
+// ---------- panel inferior
+function iconoDia(r) {
+  const n = r.nubes_media;
+  return n == null ? ["sol", "#ffcc4d"] : n < 30 ? ["sol", "#ffcc4d"] : n < 70 ? ["solnube", "#e3c26a"] : ["nube", "#b8c4d0"];
+}
+function panel() {
+  const p = sel != null ? GEO.features[sel].properties : null;
+  document.getElementById("nombre").textContent = p ? `Manzana ${String(Math.round(p.MANZENT || sel)).slice(-4)}` : "Talca · ciudad";
+  document.getElementById("punto").textContent = p
+    ? `${p.DISTRITO || ""} · ${ent(p.poblacion)} personas (${ent(p.pob_60_mas)} de 60+, ${ent(p.pob_0_5)} de 0–5)`
+    : `Estación de referencia Panguilemo (ECMWF corregido) y resumen de las ${ent(GEO.features.length)} manzanas`;
+  // chip y aviso
+  const diasSobre = PR.dias.filter((d, i) => p
+    ? (valDia("tmax", sel, i) ?? -99) >= PR.umbral_tmax || (valDia("tmin", sel, i) ?? -99) >= PR.umbral_tmin
+    : (expoDia(d, "Tmáx").manzanas || 0) + (expoDia(d, "Tmín").manzanas || 0) > 0);
+  document.getElementById("chip").innerHTML = p ? `<button class="chip gris btn" id="verCiudad" title="Volver al resumen de la ciudad">× ciudad</button>`
+    : diasSobre.length ? `<span class="chip roja">${diasSobre.length} día${diasSobre.length > 1 ? "s" : ""} sobre umbral</span>` : `<span class="chip gris">sin días sobre umbral</span>`;
+  const vc = document.getElementById("verCiudad");
+  if (vc) vc.onclick = e => { e.stopPropagation(); seleccionar(null); };
+  const av = document.getElementById("aviso");
+  if (diasSobre.length) {
+    const txt = p ? `Esta manzana supera el umbral el ${diasSobre.map(fmtD).join(", ")}.`
+      : diasSobre.map(d => { const a = expoDia(d, "Tmáx"), b = expoDia(d, "Tmín");
+          return `<b>${fmtD(d)}</b>: ${[a.manzanas ? `${ent(a.poblacion)} personas con Tmáx ≥ ${n1(PR.umbral_tmax)} °C` : "", b.manzanas ? `${ent(b.poblacion)} personas con Tmín ≥ ${n1(PR.umbral_tmin)} °C (${ent(b.pob_60_mas)} de 60+)` : ""].filter(Boolean).join(" · ")}`; }).join("<br>");
+    av.innerHTML = `<div class="aviso roja">${ic("alerta", "ic", "color:#ff8a65")}<div>${txt}</div></div>`;
+  } else av.innerHTML = p ? "" : `<div class="aviso gris">${ic("info")}<div>Ningún día del pronóstico supera los umbrales en alguna manzana.</div></div>`;
+  // tarjetas
+  document.getElementById("tarjetas").innerHTML = PR.dias.map((d, i) => {
+    const r = PR.panguilemo[i], [icn, col] = iconoDia(r);
+    const mx = p ? valDia("tmax", sel, i) : r.Tmax, mn = p ? valDia("tmin", sel, i) : r.Tmin;
+    const s = (mx ?? -99) >= PR.umbral_tmax || (mn ?? -99) >= PR.umbral_tmin;
+    const lin = p ? `ciudad ${n1(PCT[i].tmax[1], 0)}–${n1(PCT[i].tmax[3], 0)}°` : `viento ${n1(r.viento_max, 0)} km/h`;
+    return `<div class="tarjeta" data-i="${i}">${s ? '<span class="marca">≥ umbral</span>' : ""}<div class="d">${fmtD(d)}</div>
+      <svg class="icd" style="stroke:${col}"><use href="#i-${icn}"/></svg>
+      <div class="t"><span class="mx">${n1(mx)}°</span> <span class="mn">${n1(mn)}°</span></div><div class="l">${lin}</div></div>`;
+  }).join("");
+  document.querySelectorAll(".tarjeta").forEach(t => t.onclick = () => irDia(+t.dataset.i));
+  document.querySelectorAll(".tarjeta").forEach(b => b.classList.toggle("actual", +b.dataset.i === dia));
+  graficos();
+}
+
+// ---------- gráficos (Plotly)
+const LAY = () => ({
+  paper_bgcolor: "rgba(0,0,0,0)", plot_bgcolor: "rgba(0,0,0,0)", font: { color: css("--texto"), size: 11 },
+  margin: { l: 42, r: 42, t: 8, b: 32 }, hovermode: "x unified", showlegend: true,
+  legend: { orientation: "h", y: -0.2, font: { size: 10.5 } },
+  xaxis: { gridcolor: "rgba(255,255,255,.07)", zeroline: false },
+  yaxis: { gridcolor: "rgba(255,255,255,.07)", zeroline: false, title: { text: "°C", standoff: 4 } },
+  hoverlabel: { bgcolor: css("--panel-solido"), bordercolor: "rgba(255,255,255,.2)", font: { color: css("--texto") } },
+});
+const CFG = { displaylogo: false, responsive: true, modeBarButtonsToRemove: ["select2d", "lasso2d", "autoScale2d", "toggleSpikelines"], locale: "es" };
+function franjaDia(i, extra = {}) {
+  const d = PR.dias[i];
+  return { type: "rect", xref: "x", yref: "paper", x0: `${d} 00:00`, x1: `${d} 23:59`, y0: 0, y1: 1,
+           fillcolor: "rgba(255,176,32,.10)", line: { width: 0 }, layer: "below", ...extra };
+}
+function graficos() {
+  const H = PR.horario.filter(h => h.t.slice(0, 10) >= PR.dias[0]);
+  const x = H.map(h => h.t);
+  const tieneHR = H.some(h => h.hr != null);
+  const urb = sel != null;
+  // gráfico 1: horario Panguilemo (+ curva estimada de la manzana en Tmáx/Tmín si hay selección)
+  const tr = [
+    { x, y: H.map(h => h.crudo), name: "ECMWF crudo", line: { color: "#7f8b97", width: 1.2, dash: "dot" }, hovertemplate: "%{y:.1f} °C" },
+    { x, y: H.map(h => h.corregido), name: "Panguilemo corregido", line: { color: css("--tmax"), width: 2.2 }, hovertemplate: "%{y:.1f} °C" },
+  ];
+  if (urb) {
+    tr.push({ x: PR.dias.map(d => `${d} 16:00`), y: PR.dias.map((_, i) => valDia("tmax", sel, i)), name: "Tmáx manzana", mode: "markers",
+      marker: { color: "#ffb020", size: 9, symbol: "triangle-up", line: { color: "#111", width: 1 } }, hovertemplate: "Tmáx manzana %{y:.1f} °C" });
+    tr.push({ x: PR.dias.map(d => `${d} 06:00`), y: PR.dias.map((_, i) => valDia("tmin", sel, i)), name: "Tmín manzana", mode: "markers",
+      marker: { color: css("--tmin"), size: 9, symbol: "triangle-down", line: { color: "#111", width: 1 } }, hovertemplate: "Tmín manzana %{y:.1f} °C" });
+  }
+  if (tieneHR) tr.push({ x, y: H.map(h => h.hr), name: "Humedad rel.", yaxis: "y2", line: { color: css("--hr"), width: 1.2 }, opacity: .8, hovertemplate: "HR %{y:.0f} %" });
+  if (H.some(h => h.viento != null)) tr.push({ x, y: H.map(h => h.viento), name: "Viento", yaxis: "y2", line: { color: css("--vto"), width: 1, dash: "dash" }, opacity: .7, hovertemplate: "%{y:.0f} km/h", visible: "legendonly" });
+  const L1 = LAY();
+  L1.shapes = [franjaDia(dia),
+    { type: "line", xref: "paper", x0: 0, x1: 1, y0: PR.umbral_tmax, y1: PR.umbral_tmax, line: { color: css("--tmax"), width: 1, dash: "dot" } },
+    { type: "line", xref: "paper", x0: 0, x1: 1, y0: PR.umbral_tmin, y1: PR.umbral_tmin, line: { color: css("--tmin"), width: 1, dash: "dot" } }];
+  L1.annotations = [
+    { xref: "paper", x: 1, xanchor: "right", y: PR.umbral_tmax, yanchor: "bottom", text: `umbral Tmáx ${n1(PR.umbral_tmax)}`, showarrow: false, font: { size: 9.5, color: css("--tmax") } },
+    { xref: "paper", x: 1, xanchor: "right", y: PR.umbral_tmin, yanchor: "top", text: `umbral Tmín ${n1(PR.umbral_tmin)}`, showarrow: false, font: { size: 9.5, color: css("--tmin") } }];
+  const tdias = [...new Set(x.map(t => t.slice(0, 10)))];
+  L1.xaxis = { ...L1.xaxis, type: "date", tickvals: tdias.map(d => `${d} 00:00`), ticktext: tdias.map(fmtD), hoverformat: "%d/%m · %H:%M h" };
+  if (tieneHR) L1.yaxis2 = { overlaying: "y", side: "right", range: [0, 100], showgrid: false, title: { text: "% · km/h", standoff: 4 } };
+  document.getElementById("tit1").textContent = urb ? "Temperatura horaria · Panguilemo y esta manzana" : "Temperatura horaria · Panguilemo";
+  Plotly.react("g1", tr, L1, CFG);
+  const g1=document.getElementById("g1"); g1.removeAllListeners?.("plotly_click"); g1.on?.("plotly_click", ev => {
+    const d = String(ev.points[0].x).slice(0, 10), i = PR.dias.indexOf(d); if (i >= 0) irDia(i);
+  });
+
+  // gráfico 2: ciudad = exposición; manzana = comparación con la distribución de la ciudad
+  const L2 = LAY(); L2.hovermode = "x unified"; L2.xaxis = { ...L2.xaxis, type: "category" };
+  const xs = PR.dias.map(fmtD);
+  let t2;
+  if (!urb) {
+    document.getElementById("tit2").textContent = "Personas en manzanas sobre el umbral";
+    const g = (v, campo) => PR.dias.map(d => expoDia(d, v)[campo] || 0);
+    t2 = [
+      { type: "bar", x: xs, y: g("Tmáx", "poblacion"), name: "Tmáx ≥ umbral", marker: { color: css("--tmax") }, hovertemplate: "%{y:,} personas" },
+      { type: "bar", x: xs, y: g("Tmín", "poblacion"), name: "Tmín ≥ umbral", marker: { color: css("--tmin") }, hovertemplate: "%{y:,} personas" },
+      { x: xs, y: PR.dias.map(d => (expoDia(d, "Tmáx").pob_60_mas || 0) + 0), name: "60+ (Tmáx)", mode: "markers", marker: { color: "#ffd2c9", symbol: "diamond" }, hovertemplate: "%{y:,} de 60+" , visible: "legendonly"},
+      { x: xs, y: PR.dias.map(d => (expoDia(d, "Tmín").pob_60_mas || 0)), name: "60+ (Tmín)", mode: "markers", marker: { color: "#cfe6ff", symbol: "diamond" }, hovertemplate: "%{y:,} de 60+" },
+    ];
+    L2.barmode = "group"; L2.yaxis = { ...L2.yaxis, title: { text: "personas", standoff: 4 }, rangemode: "tozero", separatethousands: true };
+    L2.shapes = [{ type: "rect", xref: "x", yref: "paper", x0: dia - .5, x1: dia + .5, y0: 0, y1: 1, fillcolor: "rgba(255,176,32,.10)", line: { width: 0 }, layer: "below" }];
+  } else {
+    document.getElementById("tit2").textContent = "Esta manzana frente al resto de Talca";
+    const banda = (v, col, nom) => [
+      { x: xs, y: PCT.map(p => p[v][0]), name: `${nom} ciudad p5`, line: { width: 0 }, showlegend: false, hoverinfo: "skip" },
+      { x: xs, y: PCT.map(p => p[v][4]), name: `${nom} ciudad p5–p95`, fill: "tonexty", fillcolor: col, line: { width: 0 }, hovertemplate: `${nom} p95 %{y:.1f} °C` },
+      { x: xs, y: PCT.map(p => p[v][2]), name: `${nom} mediana ciudad`, line: { color: "rgba(255,255,255,.45)", width: 1, dash: "dot" }, showlegend: false, hovertemplate: "mediana %{y:.1f} °C" },
+    ];
+    t2 = [...banda("tmax", "rgba(255,123,107,.20)", "Tmáx"), ...banda("tmin", "rgba(108,184,255,.20)", "Tmín"),
+      { x: xs, y: PR.dias.map((_, i) => valDia("tmax", sel, i)), name: "Tmáx manzana", mode: "lines+markers", line: { color: css("--tmax"), width: 2.4 }, hovertemplate: "manzana %{y:.1f} °C" },
+      { x: xs, y: PR.dias.map((_, i) => valDia("tmin", sel, i)), name: "Tmín manzana", mode: "lines+markers", line: { color: css("--tmin"), width: 2.4 }, hovertemplate: "manzana %{y:.1f} °C" }];
+    L2.shapes = [{ type: "rect", xref: "x", yref: "paper", x0: dia - .5, x1: dia + .5, y0: 0, y1: 1, fillcolor: "rgba(255,176,32,.10)", line: { width: 0 }, layer: "below" },
+      { type: "line", xref: "paper", x0: 0, x1: 1, y0: PR.umbral_tmax, y1: PR.umbral_tmax, line: { color: css("--tmax"), width: 1, dash: "dot" } },
+      { type: "line", xref: "paper", x0: 0, x1: 1, y0: PR.umbral_tmin, y1: PR.umbral_tmin, line: { color: css("--tmin"), width: 1, dash: "dot" } }];
+  }
+  Plotly.react("g2", t2, L2, CFG);
+  const g2=document.getElementById("g2"); g2.removeAllListeners?.("plotly_click"); g2.on?.("plotly_click", ev => { const i = xs.indexOf(ev.points[0].x); if (i >= 0) irDia(i); });
+}
+function marcarGraficos() {
+  if (!document.getElementById("g1").data) return;
+  const s1 = (document.getElementById("g1").layout.shapes || []).slice(); s1[0] = franjaDia(dia);
+  Plotly.relayout("g1", { shapes: s1 });
+  const s2 = (document.getElementById("g2").layout.shapes || []).slice();
+  if (s2.length) { s2[0] = { ...s2[0], x0: dia - .5, x1: dia + .5 }; Plotly.relayout("g2", { shapes: s2 }); }
+}
+
+// ---------- tablas
+function tablas() {
+  document.getElementById("tpang").innerHTML = "<tr><th>Panguilemo</th><th>Tmáx</th><th>Tmín</th><th>Tmáx cruda</th><th>Tmín cruda</th><th>Viento máx</th><th>Nubes</th></tr>" +
+    PR.panguilemo.map(r => `<tr><td>${fmtD(r.dia)}</td><td class="${r.Tmax >= PR.umbral_tmax ? "alerta" : ""}">${n1(r.Tmax)}</td>` +
+      `<td class="${r.Tmin >= PR.umbral_tmin ? "alerta" : ""}">${n1(r.Tmin)}</td><td>${n1(r.Tmax_crudo)}</td><td>${n1(r.Tmin_crudo)}</td><td>${n1(r.viento_max, 0)} km/h</td><td>${n1(r.nubes_media, 0)} %</td></tr>`).join("");
+  document.getElementById("texpo").innerHTML = "<tr><th>Exposición</th><th></th><th>Manzanas</th><th>Personas</th><th>0–5</th><th>60+</th></tr>" +
+    PR.exposicion.map(r => `<tr><td>${fmtD(r.dia)}</td><td>${r.variable}</td><td class="${r.manzanas ? "alerta" : ""}">${ent(r.manzanas)} (${n1(r.manzanas_pct)} %)</td>` +
+      `<td>${ent(r.poblacion)}</td><td>${ent(r.pob_0_5)}</td><td>${ent(r.pob_60_mas)}</td></tr>`).join("");
+}
+
+// ---------- búsqueda, ubicación, CSV, modales
+function sugerir(q) {
+  const s = document.getElementById("sugerencias"); q = q.trim().toLowerCase();
+  if (!q) { s.style.display = "none"; return; }
+  const dist = Object.keys(DIST).filter(d => d.toLowerCase().includes(q)).slice(0, 8).map(d => ({ t: `${d} <span style="color:var(--suave)">· distrito, ${DIST[d].length} manzanas</span>`, f: () => irDistrito(d) }));
+  const mz = /^\d+$/.test(q) ? GEO.features.filter(f => String(Math.round(f.properties.MANZENT || 0)).endsWith(q)).slice(0, 8)
+    .map(f => ({ t: `Manzana ${String(Math.round(f.properties.MANZENT)).slice(-4)} <span style="color:var(--suave)">· ${f.properties.DISTRITO}</span>`, f: () => seleccionar(f.properties.id, true) })) : [];
+  const op = [...dist, ...mz];
+  s.innerHTML = op.length ? op.map((o, i) => `<div data-i="${i}">${o.t}</div>`).join("") : `<div style="color:var(--suave)">Sin resultados</div>`;
+  s.querySelectorAll("div[data-i]").forEach(d => d.onmousedown = () => { op[+d.dataset.i].f(); s.style.display = "none"; document.getElementById("buscar").value = ""; });
+  s.style.display = "block";
+}
+function irDistrito(d) {
+  const b = L.latLngBounds([]);
+  capaGeo.eachLayer(l => { if (l.feature.properties.DISTRITO === d) b.extend(l.getBounds()); });
+  if (b.isValid()) mapa.fitBounds(b, { padding: [20, 20] });
+}
+function dentro(pt, anillo) {
+  let c = false;
+  for (let i = 0, j = anillo.length - 1; i < anillo.length; j = i++) {
+    const [xi, yi] = anillo[i], [xj, yj] = anillo[j];
+    if ((yi > pt[1]) !== (yj > pt[1]) && pt[0] < (xj - xi) * (pt[1] - yi) / (yj - yi) + xi) c = !c;
+  }
+  return c;
+}
+function manzanaEn(lat, lon) {
+  for (const f of GEO.features) {
+    const g = f.geometry, polis = g.type === "Polygon" ? [g.coordinates] : g.type === "MultiPolygon" ? g.coordinates : [];
+    if (polis.some(p => dentro([lon, lat], p[0]) && !p.slice(1).some(h => dentro([lon, lat], h)))) return f.properties.id;
+  }
+  return null;
+}
+let marcaUbic = null;
+function miUbicacion() {
+  if (!navigator.geolocation) return alertaSuave("Tu navegador no permite ubicarte.");
+  navigator.geolocation.getCurrentPosition(pos => {
+    const { latitude: la, longitude: lo } = pos.coords;
+    if (marcaUbic) mapa.removeLayer(marcaUbic);
+    marcaUbic = L.circleMarker([la, lo], { radius: 7, color: "#fff", weight: 2, fillColor: "#4fb3ff", fillOpacity: 1 }).addTo(mapa);
+    const id = manzanaEn(la, lo);
+    if (id != null) seleccionar(id, true);
+    else { mapa.setView([la, lo], 15); alertaSuave("Tu ubicación no cae en una manzana del área modelada de Talca."); }
+  }, () => alertaSuave("No se pudo obtener tu ubicación."), { enableHighAccuracy: true, timeout: 10000 });
+}
+function alertaSuave(t) {
+  const av = document.getElementById("aviso");
+  av.insertAdjacentHTML("afterbegin", `<div class="aviso gris">${ic("info")}<div>${t}</div></div>`);
+  document.getElementById("panel").classList.remove("min");
+}
+function descargarCSV() {
+  const c = CAPAS[capa], d = PR.dias[dia];
+  const fil = [["id", "MANZENT", "DISTRITO", "poblacion", "pob_0_5", "pob_60_mas", `tmax_${d}`, `tmin_${d}`]];
+  GEO.features.forEach(f => { const p = f.properties;
+    fil.push([p.id, p.MANZENT ? Math.round(p.MANZENT) : "", `"${p.DISTRITO || ""}"`, p.poblacion, p.pob_0_5, p.pob_60_mas, valDia("tmax", p.id) ?? "", valDia("tmin", p.id) ?? ""]); });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + fil.map(r => r.join(",")).join("\n")], { type: "text/csv" }));
+  a.download = `talca_calor_manzanas_${d}.csv`; a.click(); URL.revokeObjectURL(a.href);
+}
+function abrir(id) { document.getElementById(id).classList.add("abierto"); }
+document.querySelectorAll(".modal").forEach(m => {
+  m.onclick = e => { if (e.target === m) m.classList.remove("abierto"); };
+  m.querySelectorAll("[data-cerrar]").forEach(b => b.onclick = () => m.classList.remove("abierto"));
+});
+function armarAlertas() {
+  const filas = PR.dias.map((d, i) => ({ d, i, a: expoDia(d, "Tmáx"), b: expoDia(d, "Tmín") })).filter(r => r.a.manzanas || r.b.manzanas);
+  const btn = document.getElementById("btnAlertas");
+  btn.classList.toggle("hay", filas.length > 0);
+  if (filas.length) btn.insertAdjacentHTML("beforeend", `<span class="insignia">${filas.length}</span>`);
+  document.getElementById("txtUmbral").innerHTML = `Manzanas cuya Tmáx ≥ ${n1(PR.umbral_tmax)} °C o Tmín ≥ ${n1(PR.umbral_tmin)} °C (umbrales provisionales). Haz clic en un día para verlo en el mapa.`;
+  document.getElementById("listaAlertas").innerHTML = filas.length ? `<table><tr><th>Día</th><th></th><th>Manzanas</th><th>Personas</th><th>0–5</th><th>60+</th></tr>` +
+    filas.flatMap(r => [["Tmáx", r.a], ["Tmín", r.b]].filter(([, x]) => x.manzanas).map(([v, x]) =>
+      `<tr data-i="${r.i}" data-v="${v}" style="cursor:pointer"><td>${fmtD(r.d)}</td><td>${v}</td><td>${ent(x.manzanas)} (${n1(x.manzanas_pct)} %)</td><td>${ent(x.poblacion)}</td><td>${ent(x.pob_0_5)}</td><td>${ent(x.pob_60_mas)}</td></tr>`)).join("") + "</table>"
+    : `<p>Ningún día del pronóstico supera los umbrales.</p>`;
+  document.querySelectorAll("#listaAlertas tr[data-i]").forEach(t => t.onclick = () => {
+    capa = t.dataset.v === "Tmáx" ? "tmax" : "tmin"; irDia(+t.dataset.i); document.getElementById("modalAlertas").classList.remove("abierto"); });
+}
+
+// ---------- carga
+Promise.all([fetch("data/manzanas.geojson").then(r => r.json()), fetch("data/pronostico.json", { cache: "no-cache" }).then(r => r.json())])
+  .then(([g, p]) => {
+    GEO = g; PR = p;
+    GEO.features.forEach((f, i) => { if (f.properties.id == null) f.properties.id = i;
+      const d = f.properties.DISTRITO || "—"; (DIST[d] = DIST[d] || []).push(f.properties.id); });
+    // percentiles de la ciudad por día
+    const pq = (a, q) => a[Math.min(a.length - 1, Math.round(q * (a.length - 1)))];
+    PCT = PR.dias.map((_, i) => Object.fromEntries(["tmax", "tmin"].map(v => {
+      const a = PR.valores[diaKey(v, i)].filter(x => x != null).sort((x, y) => x - y);
+      return [v, [.05, .25, .5, .75, .95].map(q => pq(a, q))];
+    })));
+    // si hoy ya pasó la mitad del día, partir en el día actual
+    const hoy = new Date().toLocaleDateString("sv-SE", { timeZone: "America/Santiago" });
+    dia = Math.max(0, PR.dias.indexOf(hoy));
+    const em = new Date(p.emision);
+    document.getElementById("meta").textContent =
+      `Emitido ${em.toLocaleString("es-CL", { dateStyle: "full", timeStyle: "short" })} · ECMWF IFS corregido con la estación Panguilemo (Agromet) · umbrales Tmáx ${n1(p.umbral_tmax)} °C, Tmín ${n1(p.umbral_tmin)} °C`;
+    document.getElementById("txtMetodo").textContent =
+      `Valor de cada manzana = temperatura pronosticada en Panguilemo (ECMWF IFS 0,25° con corrección estadística horaria contra la estación) + β × anomalía urbana típica de la temperatura de superficie (LST, 100 m) a las 16 h para la Tmáx y a las 06 h para la Tmín (β tarde ${n1(p.beta.tarde, 2)}, noche ${n1(p.beta.noche, 2)}). ` +
+      `El “efecto urbano” es la diferencia entre la manzana y Panguilemo. β nocturno y umbrales son provisionales. Piezas calibradas el ${String(p.piezas_creadas).slice(0, 10)} con el verano 2025–26.`;
+    capaGeo = L.geoJSON(GEO, {
+      style: () => ({}),
+      onEachFeature: (f, l) => {
+        l.on("mouseover", e => { l.bindTooltip(tooltipHTML(f.properties.id), { sticky: true, direction: "top", offset: [0, -10], className: "valor" }).openTooltip(e.latlng);
+                                 if (sel !== f.properties.id) l.setStyle({ weight: 2, color: "#fff" }); });
+        l.on("mouseout", () => { l.unbindTooltip(); l.setStyle(estilo(f)); });
+        l.on("click", () => seleccionar(f.properties.id));
+      },
+    }).addTo(mapa);
+    mapa.invalidateSize(); mapa.fitBounds(capaGeo.getBounds());
+    armarMenu(); armarDias(); tablas(); armarAlertas(); dibujar(); panel();
+  })
+  .catch(e => { document.getElementById("meta").textContent = "No se pudieron cargar los datos: " + e; console.error(e); });
+
+document.getElementById("play").onclick = animar;
+document.getElementById("leyenda").onclick = () => document.getElementById("leyenda").classList.toggle("plegada");
+document.getElementById("leyenda").title = "Clic para plegar o desplegar la leyenda";
+// en pantallas chicas el mapa manda: el panel parte plegado; la leyenda solo en celulares
+if (innerWidth < 900 || innerHeight < 760) document.getElementById("panel").classList.add("min");
+if (innerWidth < 500) document.getElementById("leyenda").classList.add("plegada");
+document.getElementById("opac").oninput = e => { opacidad = +e.target.value; capaGeo && capaGeo.setStyle(estilo); };
+document.getElementById("csv").onclick = descargarCSV;
+document.getElementById("panelCab").onclick = () => { document.getElementById("panel").classList.toggle("min"); setTimeout(() => { mapa.invalidateSize(); ["g1", "g2"].forEach(g => Plotly.Plots.resize(g)); }, 300); };
+document.getElementById("btnInfo").onclick = () => abrir("modalInfo");
+document.getElementById("btnAlertas").onclick = () => abrir("modalAlertas");
+document.getElementById("copiarCita").onclick = () => navigator.clipboard?.writeText(document.getElementById("textoCita").innerText);
+const bus = document.getElementById("buscar");
+bus.oninput = () => sugerir(bus.value);
+bus.onblur = () => setTimeout(() => document.getElementById("sugerencias").style.display = "none", 150);
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || !PR) return;
+  if (e.key === "ArrowRight") irDia(dia + 1);
+  else if (e.key === "ArrowLeft") irDia(dia - 1);
+  else if (e.key === " ") { e.preventDefault(); animar(); }
+  else if (e.key === "Escape") { seleccionar(null); document.querySelectorAll(".modal").forEach(m => m.classList.remove("abierto")); }
+});
+</script>
+</body>
+</html>
